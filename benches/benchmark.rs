@@ -2,6 +2,7 @@ extern crate bounded_spsc_queue;
 #[macro_use]
 extern crate criterion;
 extern crate crossbeam_channel as crossbeam;
+extern crate kanal;
 extern crate time;
 
 use std::thread;
@@ -15,12 +16,15 @@ criterion_group!(
     benches,
     bench_single_thread_chan,
     bench_single_thread_crossbeam,
+    bench_single_thread_kanal,
     bench_single_thread_spsc,
     bench_threaded_chan,
     bench_threaded_crossbeam,
+    bench_threaded_kanal,
     bench_threaded_spsc,
     bench_threaded_reverse_chan,
     bench_threaded_reverse_crossbeam,
+    bench_threaded_reverse_kanal,
     bench_threaded_reverse_spsc,
     bench_pop_n,
 
@@ -35,6 +39,10 @@ fn bench_single_thread_crossbeam(c: &mut Criterion) {
     c.bench_function("bench_single_crossbeam", bench_crossbeam);
 }
 
+fn bench_single_thread_kanal(c: &mut Criterion) {
+    c.bench_function("bench_single_kanal", bench_kanal);
+}
+
 fn bench_single_thread_spsc(c: &mut Criterion) {
     c.bench_function("bench_single_spsc", bench_spsc);
 }
@@ -47,6 +55,10 @@ fn bench_threaded_crossbeam(c: &mut Criterion) {
     c.bench_function("bench_threaded_crossbeam", bench_crossbeam_threaded);
 }
 
+fn bench_threaded_kanal(c: &mut Criterion) {
+    c.bench_function("bench_threaded_kanal", bench_kanal_threaded);
+}
+
 fn bench_threaded_spsc(c: &mut Criterion) {
     c.bench_function("bench_threaded_spsc", bench_spsc_threaded);
 }
@@ -57,6 +69,10 @@ fn bench_threaded_reverse_chan(c: &mut Criterion) {
 
 fn bench_threaded_reverse_crossbeam(c: &mut Criterion) {
     c.bench_function("bench_reverse_crossbeam", bench_crossbeam_threaded2);
+}
+
+fn bench_threaded_reverse_kanal(c: &mut Criterion) {
+    c.bench_function("bench_reverse_kanal", bench_kanal_threaded2);
 }
 
 fn bench_threaded_reverse_spsc(c: &mut Criterion) {
@@ -159,6 +175,66 @@ fn bench_crossbeam_threaded(b: &mut Bencher) {
 
 fn bench_crossbeam_threaded2(b: &mut Bencher) {
     let (tx, rx) = crossbeam::bounded::<u8>(500);
+    let flag = AtomicBool::new(false);
+    let arc_flag = Arc::new(flag);
+
+    let flag_clone = arc_flag.clone();
+    thread::spawn(move || {
+        while flag_clone.load(Ordering::Acquire) == false {
+            // Try to do as much work as possible without checking the atomic
+            for _ in 0..400 {
+                let _ = tx.send(1);
+            }
+        }
+    });
+
+    b.iter(|| rx.recv().unwrap());
+
+    let flag_clone = arc_flag.clone();
+    flag_clone.store(true, Ordering::Release);
+
+    // We have to loop a minimum of 400 times to guarantee the other thread shuts down
+    for _ in 0..400 {
+        let _ = rx.try_recv();
+    }
+}
+
+fn bench_kanal(b: &mut Bencher) {
+    let (tx, rx) = kanal::bounded::<u8>(500);
+    b.iter(|| {
+        tx.send(1).unwrap();
+        rx.recv().unwrap()
+    });
+}
+
+fn bench_kanal_threaded(b: &mut Bencher) {
+    let (tx, rx) = kanal::bounded::<u8>(500);
+    let flag = AtomicBool::new(false);
+    let arc_flag = Arc::new(flag);
+
+    let flag_clone = arc_flag.clone();
+    thread::spawn(move || {
+        while flag_clone.load(Ordering::Acquire) == false {
+            // Try to do as much work as possible without checking the atomic
+            for _ in 0..400 {
+                rx.recv().unwrap();
+            }
+        }
+    });
+
+    b.iter(|| tx.send(1));
+
+    let flag_clone = arc_flag.clone();
+    flag_clone.store(true, Ordering::Release);
+
+    // We have to loop a minimum of 400 times to guarantee the other thread shuts down
+    for _ in 0..400 {
+        let _ = tx.send(1);
+    }
+}
+
+fn bench_kanal_threaded2(b: &mut Bencher) {
+    let (tx, rx) = kanal::bounded::<u8>(500);
     let flag = AtomicBool::new(false);
     let arc_flag = Arc::new(flag);
 
